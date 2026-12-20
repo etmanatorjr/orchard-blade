@@ -3,6 +3,8 @@
 
   Turns hand rotation into Bluetooth LE mouse movement and holds the left
   button down while you swing fast, so the game slices only during a swing.
+  Point it down like a lowered sword to rest (cursor frozen, no slicing) and
+  raise it to go live again, so no clutch button is needed.
 
   - Uses only the ESP32 core's built-in BLE library (no extra libraries).
   - Talks to the MPU6050 over raw I2C (no MPU6050 library needed).
@@ -63,11 +65,27 @@ static const float    RELEASE_DPS     = 120.0f; // release when it slows below t
 static const uint32_t RELEASE_HOLD_MS = 80;     // ...for this long
 static const uint32_t MIN_PRESS_MS    = 60;     // shortest click sent
 
+// Ready pose: point the controller down (a sword lowered at your side) to
+// rest. While resting the cursor freezes and nothing slices, just like
+// holding the clutch, so you can relax and re-center your hand. Raise it again
+// to go live. The angle is the forward tilt measured from gravity:
+// 0 = level, +90 = pointing straight up, -90 = pointing straight down.
+static const bool     READY_POSE     = true;    // false = always live
+static const int      TILT_AXIS      = 0;       // accel axis that points forward (0 = X, 1 = Y, 2 = Z)
+static const bool     INVERT_TILT    = false;   // flip if pointing up reads as negative tilt
+static const float    REST_ANGLE     = -45.0f;  // rest when pointing below this...
+static const float    REST_MAX_DPS   = 60.0f;   // ...while turning slower than this...
+static const uint32_t REST_HOLD_MS   = 300;     // ...for this long
+static const float    LIVE_ANGLE     = -30.0f;  // go live when raised above this...
+static const uint32_t LIVE_HOLD_MS   = 120;     // ...for this long
+static const float    TILT_SMOOTH_MS = 150.0f;  // gravity smoothing, so a fast downward slice doesn't count
+
 static const bool DEBUG = false; // print rates on Serial (115200)
 
 // ============================================================ MPU6050 (raw I2C)
 static const uint8_t MPU_ADDR = 0x68;
-static const float   GYRO_LSB_PER_DPS = 16.4f; // +/-2000 deg/s range
+static const float   GYRO_LSB_PER_DPS = 16.4f;  // +/-2000 deg/s range
+static const float   ACCEL_LSB_PER_G  = 4096.0f; // +/-8 g range
 
 static void mpuWrite(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(MPU_ADDR);
@@ -92,21 +110,26 @@ static bool mpuInit() {
   mpuWrite(0x1A, 0x02); // DLPF ~94 Hz gyro bandwidth
   mpuWrite(0x19, 0x04); // sample rate 1 kHz / (1 + 4) = 200 Hz
   mpuWrite(0x1B, 0x18); // gyro range +/-2000 deg/s (fast swings exceed 500)
+  mpuWrite(0x1C, 0x10); // accel range +/-8 g (swings would max out +/-2 g)
   int who = mpuReadByte(0x75);
   if (who < 0) return false;
   if (who != 0x68 && DEBUG) Serial.printf("WHO_AM_I = 0x%02X (clone chip?), continuing\n", who);
   return true;
 }
 
-// Reads the gyro in deg/s. Returns false on an I2C error.
-static bool mpuReadGyro(float g[3]) {
+// Reads accel (in g) and gyro (in deg/s) in one 14-byte burst starting at
+// ACCEL_XOUT_H: accel X/Y/Z, temperature, gyro X/Y/Z. Returns false on an
+// I2C error.
+static bool mpuRead(float a[3], float g[3]) {
   Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x43); // GYRO_XOUT_H
+  Wire.write(0x3B); // ACCEL_XOUT_H
   if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((int)MPU_ADDR, 6) != 6) return false;
+  if (Wire.requestFrom((int)MPU_ADDR, 14) != 14) return false;
+  int16_t raw[7];
+  for (int i = 0; i < 7; i++) raw[i] = (int16_t)((Wire.read() << 8) | Wire.read());
   for (int i = 0; i < 3; i++) {
-    int16_t raw = (int16_t)((Wire.read() << 8) | Wire.read());
-    g[i] = raw / GYRO_LSB_PER_DPS;
+    a[i] = raw[i] / ACCEL_LSB_PER_G;
+    g[i] = raw[i + 4] / GYRO_LSB_PER_DPS; // raw[3] is temperature
   }
   return true;
 }
@@ -199,6 +222,10 @@ static bool  pressed = false;        // left button state we last decided on
 static bool  sentPressed = false;    // left button state the host last saw
 static uint32_t pressedAtMs = 0, slowSinceMs = 0;
 static uint32_t clutchDownMs = 0;
+static float grav[3] = { 0, 0, 0 };  // smoothed accel = gravity direction
+static bool  gravReady = false;      // grav has been seeded from a reading
+static bool  resting = false;        // in the ready pose (frozen, no slicing)
+static uint32_t poseSinceMs = 0;     // when the pose started heading the other way
 
 static void setLed(bool on) { if (LED_PIN >= 0) digitalWrite(LED_PIN, on ? HIGH : LOW); }
 
@@ -210,8 +237,8 @@ static void calibrate() {
     for (int a = 0; a < 3; a++) { mn[a] = 1e9f; mx[a] = -1e9f; }
     int got = 0;
     for (int i = 0; i < N; i++) {
-      float g[3];
-      if (mpuReadGyro(g)) {
+      float acc[3], g[3];
+      if (mpuRead(acc, g)) {
         for (int a = 0; a < 3; a++) { sum[a] += g[a]; mn[a] = min(mn[a], g[a]); mx[a] = max(mx[a], g[a]); }
         got++;
       }
@@ -261,13 +288,44 @@ void loop() {
     delay(300);
     BLEDevice::startAdvertising();
   }
-  // LED: solid when connected, slow blink while waiting to pair
-  setLed(connected || (nowMs / 500) % 2);
+  // LED: solid when connected and live, off while resting, slow blink while
+  // waiting to pair
+  setLed(connected ? !resting : (nowMs / 500) % 2);
 
-  float raw[3];
-  if (!mpuReadGyro(raw)) return;
+  float acc[3], raw[3];
+  if (!mpuRead(acc, raw)) return;
   float g[3];
   for (int a = 0; a < 3; a++) g[a] = raw[a] - bias[a];
+
+  // Gravity direction: low-pass the accelerometer so the jolt of a swing
+  // barely moves it, then take the forward tilt from it.
+  if (!gravReady) {
+    for (int a = 0; a < 3; a++) grav[a] = acc[a];
+    gravReady = true;
+  } else {
+    float k = dt / (TILT_SMOOTH_MS / 1000.0f + dt);
+    for (int a = 0; a < 3; a++) grav[a] += (acc[a] - grav[a]) * k;
+  }
+  float gravLen = sqrtf(grav[0] * grav[0] + grav[1] * grav[1] + grav[2] * grav[2]);
+  float fwd = grav[TILT_AXIS] * (INVERT_TILT ? -1.0f : 1.0f);
+  float tilt = gravLen > 0.2f ? asinf(constrain(fwd / gravLen, -1.0f, 1.0f)) * (180.0f / PI) : 0.0f;
+
+  // Ready pose with hysteresis: rest when held low and slow for a while, go
+  // live again once raised for a moment.
+  if (READY_POSE) {
+    float turnRate = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+    bool heading = resting ? tilt > LIVE_ANGLE
+                           : (tilt < REST_ANGLE && turnRate < REST_MAX_DPS);
+    if (!heading) {
+      poseSinceMs = 0;
+    } else {
+      if (!poseSinceMs) poseSinceMs = nowMs;
+      if (nowMs - poseSinceMs >= (resting ? LIVE_HOLD_MS : REST_HOLD_MS)) {
+        resting = !resting;
+        poseSinceMs = 0;
+      }
+    }
+  }
 
   // Slowly track bias drift (temperature) while the hand is nearly still.
   if (fabsf(g[0]) < 2.0f && fabsf(g[1]) < 2.0f && fabsf(g[2]) < 2.0f)
@@ -289,9 +347,12 @@ void loop() {
     }
   } else clutchDownMs = 0;
 
+  // Resting in the ready pose acts exactly like holding the clutch.
+  bool frozen = clutch || resting;
+
   // Swing detection with hysteresis -> left button
   float swing = sqrtf(yaw * yaw + pitch * pitch);
-  if (clutch) {
+  if (frozen) {
     pressed = false;
   } else if (!pressed) {
     if (swing > PRESS_DPS) { pressed = true; pressedAtMs = nowMs; slowSinceMs = 0; }
@@ -304,7 +365,7 @@ void loop() {
 
   // Movement: soft dead zone, then accumulate fractional counts
   auto dz = [](float v) { return fabsf(v) < DEADZONE_DPS ? 0.0f : v - copysignf(DEADZONE_DPS, v); };
-  if (!clutch) {
+  if (!frozen) {
     accX += dz(yaw)   * GAIN * dt;
     accY += dz(pitch) * GAIN * dt;
     accX = constrain(accX, -1000.0f, 1000.0f);
@@ -314,7 +375,8 @@ void loop() {
   }
 
   if (DEBUG && nowMs % 100 < 5)
-    Serial.printf("yaw %7.1f  pitch %7.1f  swing %7.1f  btn %d\n", yaw, pitch, swing, pressed);
+    Serial.printf("yaw %7.1f  pitch %7.1f  swing %7.1f  btn %d  tilt %6.1f  %s\n",
+                  yaw, pitch, swing, pressed, tilt, resting ? "REST" : "READY");
 
   // Send at ~100 Hz, or right away when the button changes
   bool buttonChanged = pressed != sentPressed;
