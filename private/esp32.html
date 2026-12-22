@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Orchard Blade · ESP32 dev</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%23120a05%22/%3E%3Cdefs%3E%3CclipPath id=%22a%22%3E%3Cpath d=%22M0 0h64L0 64z%22/%3E%3C/clipPath%3E%3CclipPath id=%22b%22%3E%3Cpath d=%22M64 0v64H0z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Cg clip-path=%22url(%23a)%22 transform=%22translate(-3 -3)%22%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2219%22 fill=%22%23d8321c%22/%3E%3Ccircle cx=%2225%22 cy=%2229%22 r=%225%22 fill=%22%23ff7a5a%22 opacity=%22.6%22/%3E%3Cpath d=%22M32 17c0-5 2-8 5-10%22 stroke=%22%235a3a1a%22 stroke-width=%223%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M34 14c4-6 11-6 13-4-3 5-9 6-13 4z%22 fill=%22%235fb43a%22/%3E%3C/g%3E%3Cg clip-path=%22url(%23b)%22 transform=%22translate(3 3)%22%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2219%22 fill=%22%23a42a12%22/%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2215%22 fill=%22%23fff2d8%22/%3E%3C/g%3E%3Cpath d=%22M8 56L56 8%22 stroke=%22%23fffbe6%22 stroke-width=%223%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M8 56L56 8%22 stroke=%22%238fd8ff%22 stroke-width=%221.2%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #120a05; }
+  canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="/game.js"></script>
+<script>
+"use strict";
+// ESP32 air-mouse dev page. The air mouse is a normal Bluetooth mouse, so this
+// is the original mouse input: pointer lock, a clamped cursor and a sensitivity
+// slider. D toggles a debug overlay.
+(() => {
+const cv = document.getElementById('c');
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const SENS_MIN = 0.2, SENS_MAX = 3.0;
+let api = null;
+let locked = false, lastLockTry = -10, lockNote = 0;
+let debug = false, fps = 60;
+let accX = 0, accY = 0, accN = 0;              // raw movement since the last frame
+let frame = { dx: 0, dy: 0, n: 0 }, sliceSpeed = 0, peakSpeed = 0, peakAt = 0, lastCur = null;
+const nowS = () => performance.now() / 1000;
+
+function tryLock() {
+  if (locked || !cv.requestPointerLock) return;
+  const t = nowS();
+  if (t - lastLockTry < 1.2) return;
+  lastLockTry = t;
+  try {
+    const p = cv.requestPointerLock();
+    if (p && typeof p.catch === 'function') p.catch(onLockError);
+  } catch (e) { onLockError(); }
+}
+function onLockError() { if (!locked) lockNote = 3.5; }
+document.addEventListener('pointerlockerror', onLockError);
+document.addEventListener('pointerlockchange', () => {
+  const was = locked;
+  locked = document.pointerLockElement === cv;
+  if (locked) lockNote = 0;
+  if (was && !locked) { api.release(); if (api.state === 'playing') api.pause(); }
+});
+
+window.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  api.initAudio();
+  if (!locked) api.setCursor(e.clientX, e.clientY);
+  tryLock();
+  api.press();
+});
+window.addEventListener('mousemove', e => {
+  let nx, ny;
+  const c = api.cursor;
+  const mx = e.movementX || 0, my = e.movementY || 0;
+  if (Math.abs(mx) > 500 || Math.abs(my) > 500) return; // ignore spurious jumps on lock
+  accX += mx; accY += my; accN++;
+  if (locked) {
+    nx = c.x + mx * api.settings.sens; ny = c.y + my * api.settings.sens;
+  } else { nx = e.clientX; ny = e.clientY; }
+  if (api.buttonDown && !(e.buttons & 1)) api.release();
+  api.moveTo(nx, ny);
+});
+window.addEventListener('mouseup', e => { if (e.button === 0) api.release(); });
+
+function logout() {
+  try { if (document.exitPointerLock) document.exitPointerLock(); } catch (e) {}
+  fetch('/api/esp32-logout', { method: 'POST', credentials: 'same-origin' })
+    .catch(() => {})
+    .finally(() => location.replace('/esp32'));
+}
+
+function update(dt, t, rawDt) {
+  lockNote -= dt;
+  if (rawDt > 0) fps += (1 / rawDt - fps) * 0.1;
+  frame = { dx: accX, dy: accY, n: accN };
+  accX = accY = accN = 0;
+  const c = api.cursor;
+  if (lastCur && rawDt > 0 && api.bladeActive) sliceSpeed = Math.hypot(c.x - lastCur.x, c.y - lastCur.y) / rawDt;
+  else if (!api.bladeActive) sliceSpeed = 0;
+  if (sliceSpeed > peakSpeed || t - peakAt > 2) { peakSpeed = sliceSpeed; peakAt = t; }
+  lastCur = { x: c.x, y: c.y };
+}
+
+function drawSettings(A, x, y, w) {
+  const s = A.settings;
+  const setS = v => { s.sens = Math.round(A.clamp(v, SENS_MIN, SENS_MAX) * 20) / 20; };
+  A.slider(x, y + 58, w, {
+    key: 'sens', label: 'Air-mouse sensitivity', value: `${s.sens.toFixed(2)}×`,
+    frac: (s.sens - SENS_MIN) / (SENS_MAX - SENS_MIN),
+    onSet: f => setS(SENS_MIN + f * (SENS_MAX - SENS_MIN)), onStep: d => setS(s.sens + d * 0.05),
+  });
+  A.text(locked ? 'Cursor is locked to the game — sensitivity is active.' : 'Applies while the cursor is locked to the game (click to lock).',
+    x + w / 2, y + 94, A.clamp(14 * A.U, 11, 15), 'rgba(255,230,200,0.6)', { weight: 600, stroke: false });
+}
+
+function drawOverlay(A, t) {
+  if (lockNote > 0) A.text('Pointer lock unavailable — using the normal cursor', A.W / 2, 110, 15, 'rgba(255,200,160,0.85)', { weight: 600, alpha: Math.min(1, lockNote) });
+  if (!debug) return;
+  const ctx = A.ctx;
+  const rows = [
+    ['FPS', fps.toFixed(0)],
+    ['Mouse Δ / frame', `${frame.dx}, ${frame.dy}  (${frame.n} events)`],
+    ['Cursor Δ / frame', locked ? `${(frame.dx * A.settings.sens).toFixed(1)}, ${(frame.dy * A.settings.sens).toFixed(1)} px` : `${frame.dx}, ${frame.dy} px (unlocked)`],
+    ['Slice', A.bladeActive ? 'ACTIVE' : '—'],
+    ['Slice speed', `${Math.round(sliceSpeed)} px/s`],
+    ['Peak (2 s)', `${Math.round(peakSpeed)} px/s`],
+    ['Pointer lock', locked ? 'on' : 'off'],
+    ['State', A.state],
+  ];
+  const x = 16, w = 300, lh = 21, h = rows.length * lh + 40, y = A.H - h - 16;
+  ctx.save();
+  A.rr(x, y, w, h, 12); ctx.fillStyle = 'rgba(8,4,2,0.82)'; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(143,216,255,0.5)'; ctx.stroke();
+  ctx.restore();
+  A.text('DEBUG  (D to hide)', x + 14, y + 18, 13, '#8fd8ff', { align: 'left', weight: 800, stroke: false });
+  rows.forEach(([k, v], i) => {
+    const ry = y + 42 + i * lh;
+    A.text(k, x + 14, ry, 14, 'rgba(255,230,200,0.7)', { align: 'left', weight: 600, stroke: false });
+    const col = k === 'Slice' && A.bladeActive ? '#ffd54a' : '#fff4e4';
+    A.text(v, x + w - 14, ry, 14, col, { align: 'right', weight: 700, stroke: false });
+  });
+}
+
+OrchardGame.create({
+  bestKey: 'orchardBlade.best',
+  input: {
+    init(a) { api = a; },
+    update,
+    settingsHeight: () => 130,
+    drawSettings,
+    drawOverlay,
+    extraButtons: screen => (screen === 'menu' || screen === 'pause' ? [{ label: 'LOG OUT', act: logout }] : []),
+    menuHints: () => ['Hold the button and swing to slice', 'Bombs cost a life', '3+ fruit in one swing = combo', 'D = debug overlay'],
+    menuStatus: () => 'ESP32 dev build',
+    onKey(e) { if (e.key.toLowerCase() === 'd' && !e.repeat) { debug = !debug; return true; } },
+  },
+});
+})();
+</script>
+</body>
+</html>

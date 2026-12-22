@@ -1,0 +1,9 @@
+{
+  "name": "orchard-blade",
+  "private": true,
+  "type": "module",
+  "description": "Fruit-slicing browser game for gyro controllers, with a private ESP32 air-mouse dev page.",
+  "dependencies": {
+    "@vercel/functions": "^4.0.7"
+  }
+}

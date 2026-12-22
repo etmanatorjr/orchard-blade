@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
+  "trailingSlash": false,
+  "rewrites": [
+    { "source": "/esp32", "destination": "/api/esp32" }
+  ],
+  "functions": {
+    "api/esp32.js": { "includeFiles": "private/**" }
+  },
+  "headers": [
+    { "source": "/esp32", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }] }
+  ]
+}

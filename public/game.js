@@ -1,20 +1,13 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orchard Blade</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%23120a05%22/%3E%3Cdefs%3E%3CclipPath id=%22a%22%3E%3Cpath d=%22M0 0h64L0 64z%22/%3E%3C/clipPath%3E%3CclipPath id=%22b%22%3E%3Cpath d=%22M64 0v64H0z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Cg clip-path=%22url(%23a)%22 transform=%22translate(-3 -3)%22%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2219%22 fill=%22%23d8321c%22/%3E%3Ccircle cx=%2225%22 cy=%2229%22 r=%225%22 fill=%22%23ff7a5a%22 opacity=%22.6%22/%3E%3Cpath d=%22M32 17c0-5 2-8 5-10%22 stroke=%22%235a3a1a%22 stroke-width=%223%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M34 14c4-6 11-6 13-4-3 5-9 6-13 4z%22 fill=%22%235fb43a%22/%3E%3C/g%3E%3Cg clip-path=%22url(%23b)%22 transform=%22translate(3 3)%22%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2219%22 fill=%22%23a42a12%22/%3E%3Ccircle cx=%2232%22 cy=%2236%22 r=%2215%22 fill=%22%23fff2d8%22/%3E%3C/g%3E%3Cpath d=%22M8 56L56 8%22 stroke=%22%23fffbe6%22 stroke-width=%223%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M8 56L56 8%22 stroke=%22%238fd8ff%22 stroke-width=%221.2%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #120a05; }
-  canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: none; touch-action: none; user-select: none; -webkit-user-select: none; }
-</style>
-</head>
-<body>
-<canvas id="c"></canvas>
-<script>
 "use strict";
-(() => {
+// Orchard Blade: shared game code. Each page loads this file and plugs in its own
+// input adapter:
+//   OrchardGame.create({ bestKey, input })
+// The adapter drives the cursor and the slice button through the `api` object
+// and can add settings rows, menu buttons, hints and an overlay.
+window.OrchardGame = { create(opts) {
+const input = opts.input || {};
+const modal = () => !!(input.modal && input.modal());
+const emit = (name, data) => { if (input.onEvent) input.onEvent(name, data); };
 // ---------------------------------------------------------------- utils
 const TAU = Math.PI * 2;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -36,9 +29,9 @@ let bg = null;
 const SPR = { whole: [], cut: [], bomb: null, bombGlow: null, glowBlue: null, glowWarm: null };
 
 // ---------------------------------------------------------------- persistent state
-let best = load('orchardBlade.best', 0) | 0;
+const BEST_KEY = opts.bestKey || 'orchardBlade.best';
+let best = load(BEST_KEY, 0) | 0;
 const settings = Object.assign({ sens: 1.0, sound: true }, load('orchardBlade.settings', {}));
-const SENS_MIN = 0.2, SENS_MAX = 3.0;
 function saveSettings() { save('orchardBlade.settings', settings); }
 
 // ---------------------------------------------------------------- fruit definitions (original procedural art)
@@ -417,7 +410,7 @@ let settingsOpen = false;
 let score = 0, lives = 3, elapsed = 0, nextWave = 1, overT = 0, menuT = 0;
 let sliced = 0, bestCombo = 0, newBest = false;
 let objs = [], halves = [], parts = [], popups = [], stains = [], queue = [];
-let shake = 0, flash = 0, timeScale = 1, scorePulse = 0, lockNote = 0, heartHit = -1, heartT = 0;
+let shake = 0, flash = 0, timeScale = 1, scorePulse = 0, heartHit = -1, heartT = 0;
 const swing = { count: 0, last: 0, x: 0, y: 0 };
 
 const diff = () => clamp(elapsed / 150, 0, 1);
@@ -430,15 +423,17 @@ function startGame() {
   score = 0; lives = 3; elapsed = 0; nextWave = 0.9; sliced = 0; bestCombo = 0; newBest = false;
   timeScale = 1; flash = 0; shake = 0;
   sfx.start();
+  emit('start');
 }
-function toMenu() { resetWorld(); state = 'menu'; settingsOpen = false; }
-function pauseGame() { if (state === 'playing') { endSwing(); state = 'paused'; mouseDown = false; blade = false; } }
-function resumeGame() { if (state === 'paused') { state = 'playing'; settingsOpen = false; } }
+function toMenu() { resetWorld(); state = 'menu'; settingsOpen = false; emit('menu'); }
+function pauseGame() { if (state === 'playing') { endSwing(); state = 'paused'; mouseDown = false; blade = false; emit('pause'); } }
+function resumeGame() { if (state === 'paused') { state = 'playing'; settingsOpen = false; emit('resume'); } }
 function gameOver() {
   endSwing();
   state = 'over'; overT = 0; queue = [];
-  if (score > best) { best = score; newBest = true; save('orchardBlade.best', best); }
+  if (score > best) { best = score; newBest = true; save(BEST_KEY, best); }
   sfx.over();
+  emit('over');
 }
 
 function scheduleWave() {
@@ -516,6 +511,7 @@ function hitBomb(o) {
   flash = 1; shake = Math.max(shake, 26 * U + 8); timeScale = 0.22;
   explode(o.x, o.y);
   sfx.bomb(); sfx.hurt();
+  emit('bomb');
   popups.push({ text: '−1 LIFE', sub: '', x: o.x, y: o.y - o.r, life: 1.1, max: 1.1, size: 34 * U + 10, col: '#ff5a48' });
   swing.count = 0;
   if (lives <= 0) gameOver();
@@ -564,31 +560,12 @@ function explode(x, y) {
   addPart({ k: 3, x, y, vx: 0, vy: 0, g: 0, life: 0.5, max: 0.5, sz: BASE_R * 6, col: '255,190,120' });
 }
 
-// ---------------------------------------------------------------- input
+// ---------------------------------------------------------------- input (driven by the page's adapter)
 let cx = window.innerWidth / 2, cy = window.innerHeight / 2;
-let locked = false, mouseDown = false, blade = false, dragging = null;
-let lastLockTry = -10, lastSwoosh = 0, lastMoveT = 0;
+let mouseDown = false, blade = false, dragging = null;
+let lastSwoosh = 0, lastMoveT = 0;
 const trail = [];
 const TRAIL_LIFE = 0.14;
-
-function tryLock() {
-  if (locked || !cv.requestPointerLock) return;
-  const t = nowS();
-  if (t - lastLockTry < 1.2) return;
-  lastLockTry = t;
-  try {
-    const p = cv.requestPointerLock();
-    if (p && typeof p.catch === 'function') p.catch(onLockError);
-  } catch (e) { onLockError(); }
-}
-function onLockError() { if (!locked) lockNote = 3.5; }
-document.addEventListener('pointerlockerror', onLockError);
-document.addEventListener('pointerlockchange', () => {
-  const was = locked;
-  locked = document.pointerLockElement === cv;
-  if (locked) lockNote = 0;
-  if (was && !locked) { releaseButton(); if (state === 'playing') pauseGame(); }
-});
 
 function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
 function toggleFullscreen() {
@@ -602,36 +579,31 @@ function toggleFullscreen() {
   } catch (e) {}
 }
 
+function endDrag() {
+  if (!dragging) return;
+  if (dragging.save) dragging.save(); else saveSettings();
+  dragging = null;
+}
 function releaseButton() {
-  if (dragging) saveSettings();
-  mouseDown = false; blade = false; dragging = null;
+  endDrag();
+  mouseDown = false; blade = false;
   endSwing();
 }
-
-window.addEventListener('mousedown', e => {
-  if (e.button !== 0) return;
-  e.preventDefault();
+// The slice button went down: click a button under the cursor, resume, or start a blade.
+function pressButton() {
   initAudio();
-  if (!locked) { cx = clamp(e.clientX, 0, W); cy = clamp(e.clientY, 0, H); }
-  tryLock();
   mouseDown = true;
   const b = hitUI(cx, cy);
-  if (b) { blade = false; b.act(); if (!b.silent) sfx.click(); return; }
+  if (b) { blade = false; b.act(cx); if (!b.silent) sfx.click(); return; }
   if (settingsOpen) { blade = false; return; }
   if (state === 'paused') { blade = false; resumeGame(); return; }
   blade = true;
   trail.length = 0; trail.push({ x: cx, y: cy, t: nowS() });
   if (state === 'playing') { sfx.swoosh(); lastSwoosh = nowS(); }
-});
-window.addEventListener('mousemove', e => {
-  let nx, ny;
-  if (locked) {
-    let mx = e.movementX || 0, my = e.movementY || 0;
-    if (Math.abs(mx) > 500 || Math.abs(my) > 500) return; // ignore spurious jumps on lock
-    nx = cx + mx * settings.sens; ny = cy + my * settings.sens;
-  } else { nx = e.clientX; ny = e.clientY; }
+}
+// Move the cursor; while the blade is down this slices along the path.
+function moveCursor(nx, ny) {
   nx = clamp(nx, 0, W); ny = clamp(ny, 0, H);
-  if (mouseDown && !(e.buttons & 1)) releaseButton();
   const px = cx, py = cy;
   cx = nx; cy = ny;
   if (dragging) { dragging.set(cx); return; }
@@ -646,22 +618,32 @@ window.addEventListener('mousemove', e => {
     if (speed > 2600 * U && t - lastSwoosh > 0.2) { sfx.swoosh(); lastSwoosh = t; }
   }
   lastMoveT = t;
-});
-window.addEventListener('mouseup', e => { if (e.button === 0) releaseButton(); });
+}
+// Jump the cursor without slicing (used for re-centering).
+function setCursor(x, y) {
+  cx = clamp(x, 0, W); cy = clamp(y, 0, H);
+  trail.length = 0;
+  if (blade && mouseDown) trail.push({ x: cx, y: cy, t: nowS() });
+}
+// Enter / Space / controller confirm: start, restart or resume.
+function confirmAction() {
+  initAudio();
+  if (state === 'menu' && !settingsOpen) startGame();
+  else if (state === 'over' && overT > 1) startGame();
+  else if (state === 'paused') resumeGame();
+}
+function togglePause() { if (state === 'playing') pauseGame(); else if (state === 'paused') resumeGame(); }
+
 window.addEventListener('blur', () => { releaseButton(); pauseGame(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { releaseButton(); pauseGame(); } });
 window.addEventListener('contextmenu', e => e.preventDefault());
 window.addEventListener('keydown', e => {
+  if (input.onKey && input.onKey(e) === true) return;
+  if (modal()) return;
   const k = e.key.toLowerCase();
   if (k === 'f') { toggleFullscreen(); }
-  else if (k === 'p') { if (state === 'playing') pauseGame(); else if (state === 'paused') resumeGame(); }
-  else if (k === 'enter' || k === ' ') {
-    initAudio();
-    if (state === 'menu' && !settingsOpen) startGame();
-    else if (state === 'over' && overT > 1) startGame();
-    else if (state === 'paused') resumeGame();
-    e.preventDefault();
-  }
+  else if (k === 'p') { togglePause(); }
+  else if (k === 'enter' || k === ' ') { confirmAction(); e.preventDefault(); }
 });
 window.addEventListener('resize', resize);
 
@@ -785,9 +767,14 @@ function drawMenu(t) {
   const bw = BW(), bh = BH(), bx = W / 2 - bw / 2;
   let by = Math.max(ty + size * 1.6, H * 0.52);
   button(bx, by, bw, bh, 'PLAY', startGame, { primary: true });
-  button(bx, by + bh + 16, bw, bh * 0.85, 'SETTINGS', () => { settingsOpen = true; });
-  text(`BEST  ${best}`, W / 2, by + bh * 2.1 + 40, clamp(24 * U, 17, 28), '#ffd27a', { weight: 700 });
-  const hints = ['Hold the button and swing to slice', 'Bombs cost a life', '3+ fruit in one swing = combo'];
+  let ny = by + bh + 16;
+  button(bx, ny, bw, bh * 0.85, 'SETTINGS', () => { settingsOpen = true; });
+  ny += bh * 0.85 + 12;
+  for (const x of extras('menu')) { button(bx, ny, bw, bh * 0.75, x.label, x.act); ny += bh * 0.75 + 12; }
+  text(`BEST  ${best}`, W / 2, ny + 26, clamp(24 * U, 17, 28), '#ffd27a', { weight: 700 });
+  const status = input.menuStatus ? input.menuStatus() : '';
+  if (status) text(status, W / 2, ny + 62, clamp(16 * U, 12, 18), '#8fd8ff', { weight: 700, stroke: false });
+  const hints = input.menuHints ? input.menuHints() : ['Hold the button and swing to slice', 'Bombs cost a life', '3+ fruit in one swing = combo'];
   const hs = clamp(17 * U, 12, 18);
   ctx.font = font(600, hs);
   const one = hints.join('  ·  ');
@@ -795,67 +782,82 @@ function drawMenu(t) {
   const hy = H - clamp(52 * U, 40, 60) - 30 - (lines.length - 1) * hs * 1.5;
   lines.forEach((l, i) => text(l, W / 2, hy + i * hs * 1.5, hs, 'rgba(255,230,200,0.6)', { weight: 600, stroke: false }));
 }
+const extras = screen => (input.extraButtons && input.extraButtons(screen)) || [];
 function drawPause() {
   dim(0.55);
   if (settingsOpen) return;
-  const pw = clamp(420 * U, 300, 460), ph = clamp(360 * U, 300, 400), px = W / 2 - pw / 2, py = H / 2 - ph / 2;
+  const ex = extras('pause');
+  const s = clamp(U, 0.75, 1.1), bh = clamp(54 * U, 42, 60), n = 3 + ex.length;
+  const pw = clamp(420 * U, 300, 460), ph = 150 * s + n * (bh + 12) + 18 * s;
+  const px = W / 2 - pw / 2, py = Math.max(10, H / 2 - ph / 2);
   panel(px, py, pw, ph);
-  text('PAUSED', W / 2, py + ph * 0.15, clamp(48 * U, 32, 54), '#ffd27a', { weight: 900 });
-  text('Click anywhere to resume', W / 2, py + ph * 0.29, clamp(17 * U, 13, 19), 'rgba(255,230,200,0.75)', { weight: 600, stroke: false });
-  const bw = pw * 0.72, bh = clamp(54 * U, 42, 60), bx = W / 2 - bw / 2;
-  let by = py + ph * 0.4;
-  button(bx, by, bw, bh, 'RESUME', resumeGame, { primary: true });
-  button(bx, by + bh + 12, bw, bh, 'SETTINGS', () => { settingsOpen = true; });
-  button(bx, by + (bh + 12) * 2, bw, bh, 'QUIT TO MENU', toMenu);
+  text('PAUSED', W / 2, py + 56 * s, clamp(48 * U, 32, 54), '#ffd27a', { weight: 900 });
+  const hint = input.pauseHint ? input.pauseHint() : 'Click anywhere to resume';
+  text(hint, W / 2, py + 106 * s, clamp(17 * U, 13, 19), 'rgba(255,230,200,0.75)', { weight: 600, stroke: false });
+  const bw = pw * 0.72, bx = W / 2 - bw / 2;
+  let by = py + 142 * s;
+  button(bx, by, bw, bh, 'RESUME', resumeGame, { primary: true }); by += bh + 12;
+  button(bx, by, bw, bh, 'SETTINGS', () => { settingsOpen = true; }); by += bh + 12;
+  button(bx, by, bw, bh, 'QUIT TO MENU', toMenu); by += bh + 12;
+  for (const x of ex) { button(bx, by, bw, bh, x.label, x.act); by += bh + 12; }
 }
 function drawOver() {
   dim(clamp(overT * 0.8, 0, 0.6));
   if (overT < 0.35) return;
   const a = clamp((overT - 0.35) * 4, 0, 1);
   ctx.globalAlpha = a;
-  const pw = clamp(460 * U, 310, 500), ph = clamp(440 * U, 360, 480), px = W / 2 - pw / 2, py = H / 2 - ph / 2 + (1 - a) * 30;
+  const ex = extras('over');
+  const bh = clamp(56 * U, 44, 62);
+  const pw = clamp(460 * U, 310, 500), ph0 = clamp(440 * U, 360, 480), ph = ph0 + ex.length * (bh * 0.85 + 12);
+  const px = W / 2 - pw / 2, py = Math.max(10, H / 2 - ph / 2) + (1 - a) * 30;
   panel(px, py, pw, ph);
-  text('GAME OVER', W / 2, py + ph * 0.12, clamp(50 * U, 32, 56), '#ff6a4a', { weight: 900, alpha: a });
-  text(String(score), W / 2, py + ph * 0.3, clamp(84 * U, 54, 92), '#fff4e4', { weight: 900, alpha: a });
-  text('SCORE', W / 2, py + ph * 0.41, clamp(15 * U, 12, 17), 'rgba(255,230,200,0.6)', { weight: 700, stroke: false, alpha: a });
+  text('GAME OVER', W / 2, py + ph0 * 0.12, clamp(50 * U, 32, 56), '#ff6a4a', { weight: 900, alpha: a });
+  text(String(score), W / 2, py + ph0 * 0.3, clamp(84 * U, 54, 92), '#fff4e4', { weight: 900, alpha: a });
+  text('SCORE', W / 2, py + ph0 * 0.41, clamp(15 * U, 12, 17), 'rgba(255,230,200,0.6)', { weight: 700, stroke: false, alpha: a });
   if (newBest) {
     const pulse = 1 + Math.sin(overT * 6) * 0.05;
-    text('NEW BEST!', W / 2, py + ph * 0.49, clamp(24 * U, 18, 28) * pulse, '#ffd54a', { weight: 900, alpha: a });
-  } else text(`BEST  ${best}`, W / 2, py + ph * 0.49, clamp(22 * U, 16, 26), '#ffd27a', { weight: 800, alpha: a });
-  text(`Fruit sliced ${sliced}   ·   Best combo ${bestCombo || '–'}`, W / 2, py + ph * 0.57, clamp(15 * U, 12, 17), 'rgba(255,230,200,0.7)', { weight: 600, stroke: false, alpha: a });
+    text('NEW BEST!', W / 2, py + ph0 * 0.49, clamp(24 * U, 18, 28) * pulse, '#ffd54a', { weight: 900, alpha: a });
+  } else text(`BEST  ${best}`, W / 2, py + ph0 * 0.49, clamp(22 * U, 16, 26), '#ffd27a', { weight: 800, alpha: a });
+  text(`Fruit sliced ${sliced}   ·   Best combo ${bestCombo || '–'}`, W / 2, py + ph0 * 0.57, clamp(15 * U, 12, 17), 'rgba(255,230,200,0.7)', { weight: 600, stroke: false, alpha: a });
   ctx.globalAlpha = 1;
   const ready = overT > 1.0;
-  const bw = pw * 0.7, bh = clamp(56 * U, 44, 62), bx = W / 2 - bw / 2, by = py + ph * 0.65;
-  button(bx, by, bw, bh, 'RESTART', startGame, { primary: true, enabled: ready, progress: clamp(overT, 0, 1) });
-  button(bx, by + bh + 12, bw, bh * 0.85, 'MENU', toMenu, { enabled: ready });
+  const bw = pw * 0.7, bx = W / 2 - bw / 2;
+  let by = py + ph0 * 0.65;
+  button(bx, by, bw, bh, 'RESTART', startGame, { primary: true, enabled: ready, progress: clamp(overT, 0, 1) }); by += bh + 12;
+  button(bx, by, bw, bh * 0.85, 'MENU', toMenu, { enabled: ready }); by += bh * 0.85 + 12;
+  for (const x of ex) { button(bx, by, bw, bh * 0.85, x.label, x.act, { enabled: ready }); by += bh * 0.85 + 12; }
+}
+// A labelled slider with − / + buttons. `frac` is 0..1; onSet(frac) and onStep(±1) change the value.
+function slider(sx, sy, sw, o) {
+  const fs = clamp(18 * U, 14, 20);
+  text(o.label, sx, sy - 34, fs, '#fff4e4', { align: 'left', weight: 700, stroke: false });
+  text(o.value, sx + sw, sy - 34, fs, '#8fd8ff', { align: 'right', weight: 800, stroke: false });
+  const tx = sx + 40, tw = sw - 80, f = clamp(o.frac, 0, 1);
+  rr(tx, sy - 4, tw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
+  rr(tx, sy - 4, tw * f, 8, 4); ctx.fillStyle = '#5ab8f0'; ctx.fill();
+  const kx = tx + tw * f, hovK = Math.hypot(cx - kx, cy - sy) < 22 || (dragging && dragging.key === o.key);
+  ctx.beginPath(); ctx.arc(kx, sy, hovK ? 14 : 12, 0, TAU); ctx.fillStyle = '#fff4e4'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#3c8fd0'; ctx.stroke();
+  const setFrom = x => o.onSet(clamp((x - tx) / tw, 0, 1));
+  const save = o.onSave || saveSettings;
+  ui.push({ x: tx - 16, y: sy - 24, w: tw + 32, h: 48, silent: true, act: x => { dragging = { key: o.key, set: setFrom, save }; setFrom(x); } });
+  button(sx, sy - 16, 30, 32, '−', () => { o.onStep(-1); save(); }, { size: 22 });
+  button(sx + sw - 30, sy - 16, 30, 32, '+', () => { o.onStep(1); save(); }, { size: 22 });
 }
 function drawSettings() {
   ui = [];
   dim(0.35);
-  const pw = clamp(520 * U, 320, 560), ph = clamp(400 * U, 330, 430), px = W / 2 - pw / 2, py = H / 2 - ph / 2;
+  const pw = clamp(520 * U, 320, 560), pad = pw * 0.1, sw = pw - pad * 2;
+  const secH = input.settingsHeight ? input.settingsHeight(api, sw) : 0;
+  const titleH = clamp(96 * U, 76, 104), bh = clamp(52 * U, 42, 56);
+  const ph = titleH + secH + bh * 2 + 14 + 34;
+  const px = W / 2 - pw / 2, py = Math.max(10, H / 2 - ph / 2), sx = px + pad;
   panel(px, py, pw, ph);
-  text('SETTINGS', W / 2, py + ph * 0.12, clamp(38 * U, 28, 42), '#ffd27a', { weight: 900 });
-  // sensitivity slider
-  const pad = pw * 0.1, sx = px + pad, sw = pw - pad * 2, sy = py + ph * 0.36;
-  text('Air-mouse sensitivity', sx, sy - 34, clamp(18 * U, 14, 20), '#fff4e4', { align: 'left', weight: 700, stroke: false });
-  text(`${settings.sens.toFixed(2)}×`, sx + sw, sy - 34, clamp(18 * U, 14, 20), '#8fd8ff', { align: 'right', weight: 800, stroke: false });
-  const tx = sx + 40, tw = sw - 80;
-  const f = (settings.sens - SENS_MIN) / (SENS_MAX - SENS_MIN);
-  rr(tx, sy - 4, tw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
-  rr(tx, sy - 4, tw * f, 8, 4); ctx.fillStyle = '#5ab8f0'; ctx.fill();
-  const kx = tx + tw * f, hovK = Math.hypot(cx - kx, cy - sy) < 22 || dragging;
-  ctx.beginPath(); ctx.arc(kx, sy, hovK ? 14 : 12, 0, TAU); ctx.fillStyle = '#fff4e4'; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = '#3c8fd0'; ctx.stroke();
-  const setFrom = x => { settings.sens = Math.round(clamp(SENS_MIN + ((x - tx) / tw) * (SENS_MAX - SENS_MIN), SENS_MIN, SENS_MAX) * 20) / 20; };
-  ui.push({ x: tx - 16, y: sy - 24, w: tw + 32, h: 48, silent: true, act: () => { dragging = { set: setFrom }; setFrom(cx); } });
-  const step = d => () => { settings.sens = Math.round(clamp(settings.sens + d, SENS_MIN, SENS_MAX) * 20) / 20; saveSettings(); };
-  button(sx, sy - 16, 30, 32, '−', step(-0.05), { size: 22 });
-  button(sx + sw - 30, sy - 16, 30, 32, '+', step(0.05), { size: 22 });
-  text(locked ? 'Cursor is locked to the game — sensitivity is active.' : 'Applies while the cursor is locked to the game (click to lock).',
-    W / 2, sy + 36, clamp(14 * U, 11, 15), 'rgba(255,230,200,0.6)', { weight: 600, stroke: false });
-  const bw = pw - pad * 2, bh = clamp(52 * U, 42, 56);
-  button(sx, py + ph * 0.6, bw, bh, `SOUND: ${settings.sound ? 'ON' : 'OFF'}`, () => { settings.sound = !settings.sound; applySound(); saveSettings(); });
-  button(sx, py + ph * 0.6 + bh + 14, bw, bh, 'BACK', () => { settingsOpen = false; saveSettings(); }, { primary: true });
+  text('SETTINGS', W / 2, py + titleH * 0.5, clamp(38 * U, 28, 42), '#ffd27a', { weight: 900 });
+  if (input.drawSettings) input.drawSettings(api, sx, py + titleH, sw);
+  const by = py + titleH + secH;
+  button(sx, by, sw, bh, `SOUND: ${settings.sound ? 'ON' : 'OFF'}`, () => { settings.sound = !settings.sound; applySound(); saveSettings(); });
+  button(sx, by + bh + 14, sw, bh, 'BACK', () => { settingsOpen = false; saveSettings(); }, { primary: true });
 }
 
 function heartPath(x, y, s) {
@@ -1012,7 +1014,6 @@ function update(dt, t) {
   flash = Math.max(0, flash - dt * 2.2);
   scorePulse = Math.max(0, scorePulse - dt * 4);
   heartT = Math.max(0, heartT - dt * 2);
-  lockNote -= dt;
   menuT += dt;
   if (state === 'over') overT += dt;
   if (state === 'paused' || state === 'menu') {
@@ -1077,33 +1078,59 @@ function render(t) {
     if (flash > 0.8) { ctx.globalAlpha = (flash - 0.8) * 4; ctx.fillStyle = '#fff6e0'; ctx.fillRect(0, 0, W, H); }
     ctx.globalAlpha = 1;
   }
-  if (state !== 'menu') drawHUD();
-  if (state === 'menu') drawMenu(t);
-  else if (state === 'paused') drawPause();
-  else if (state === 'over') drawOver();
-  if (settingsOpen) drawSettings();
-  if (state !== 'playing') fsButton();
-  if (lockNote > 0) text('Pointer lock unavailable — using the normal cursor', W / 2, 110, 15, 'rgba(255,200,160,0.85)', { weight: 600, alpha: Math.min(1, lockNote) });
-  drawTrail(t);
-  drawCursor();
+  if (modal()) { dim(0.45); if (state !== 'menu') drawHUD(); }
+  else {
+    if (state !== 'menu') drawHUD();
+    if (state === 'menu') drawMenu(t);
+    else if (state === 'paused') drawPause();
+    else if (state === 'over') drawOver();
+    if (settingsOpen) drawSettings();
+    if (state !== 'playing') fsButton();
+  }
+  if (!modal()) { drawTrail(t); drawCursor(); }
+  if (input.drawOverlay) input.drawOverlay(api, t);
 }
+
+// ---------------------------------------------------------------- adapter API
+const api = {
+  get W() { return W; }, get H() { return H; }, get U() { return U; },
+  get state() { return state; }, get settingsOpen() { return settingsOpen; }, get overT() { return overT; },
+  get cursor() { return { x: cx, y: cy }; },
+  get buttonDown() { return mouseDown; },
+  get bladeActive() { return blade && mouseDown; },
+  get ctx() { return ctx; },
+  settings, saveSettings,
+  moveTo: moveCursor,
+  moveBy: (dx, dy) => moveCursor(cx + dx, cy + dy),
+  setCursor, recenter: () => setCursor(W / 2, H / 2),
+  press: pressButton, release: releaseButton,
+  // Click a canvas button at a point without moving the cursor (mouse fallback).
+  clickAt(x, y) { initAudio(); const b = hitUI(x, y); if (b) { b.act(x); if (!b.silent) sfx.click(); } return !!b; },
+  dragTo(x) { if (dragging) dragging.set(clamp(x, 0, W)); },
+  endDrag,
+  confirm: confirmAction, togglePause, pause: pauseGame, resume: resumeGame, startGame, toMenu,
+  openSettings() { settingsOpen = true; },
+  initAudio, sfx, toggleFullscreen,
+  text, button, slider, panel, rr, font, clamp, dim,
+};
 
 let lastT = performance.now();
 function frame(ms) {
-  const dt = Math.min(1 / 30, Math.max(0, (ms - lastT) / 1000));
+  const rawDt = Math.max(0, (ms - lastT) / 1000);
+  const dt = Math.min(1 / 30, rawDt);
   lastT = ms;
   const t = nowS();
+  if (input.update) input.update(dt, t, rawDt);
   update(dt, t);
   render(t);
   requestAnimationFrame(frame);
 }
 
 resize();
+if (input.init) input.init(api);
 requestAnimationFrame(frame);
 
 // small hook for automated testing / debugging
-window.__ob = { get state() { return state; }, get score() { return score; }, get lives() { return lives; }, get objs() { return objs; }, get halves() { return halves; }, get popups() { return popups; }, launch, startGame, get cursor() { return [cx, cy]; } };
-})();
-</script>
-</body>
-</html>
+window.__ob = { get state() { return state; }, get score() { return score; }, get lives() { return lives; }, get objs() { return objs; }, get halves() { return halves; }, get popups() { return popups; }, launch, startGame, get cursor() { return [cx, cy]; }, get blade() { return blade && mouseDown; } };
+return api;
+} };
